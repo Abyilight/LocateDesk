@@ -1,0 +1,23 @@
+# Use the granted test site's origin, not the portal or the reserved shortcut URL.
+# Run with the HTTP client's cookie jar after a test-site handoff in that client.
+@site = http://127.0.0.1:24000
+
+### Current demo status, read-only (403 without this site grant)
+GET {{site}}/session
+
+### 400 for plain HTTP. The viewer uses a same-origin WebSocket upgrade
+# for status pushes (JSON text) and sequential four-byte RTT probes (binary).
+GET {{site}}/session/live
+
+### Warm-up / HTTP round trip: 204 (403 without a grant)
+GET {{site}}/network/ping
+
+### Inspect the uncached stream length without transferring the body
+HEAD {{site}}/network/download
+
+### Download the bounded binary sample
+GET {{site}}/network/download
+
+### Upload not supported: 405 with a grant
+POST {{site}}/network/download
+Origin: {{site}}

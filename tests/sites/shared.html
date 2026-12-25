@@ -1,0 +1,55 @@
+<!doctype html><html lang="en">
+<meta charset="utf-8"><title>Shared browser fixture</title>
+<style>
+body { margin: 0; background: #ce2424; font: 22px sans-serif; color: white }
+button,input { display: block; box-sizing: border-box; width: 250px; height: 70px; font: inherit }
+</style>
+<button id="enter">Demo sign in</button>
+<input aria-label="Tab note">
+<button id="alternate">Second account</button>
+<p>Offline shared browser test</p>
+<script>
+const storage = location.pathname === "/tab-only" ? sessionStorage : localStorage;
+if (location.pathname === "/multi" && location.hostname !== "app.locatedesk.test")
+  location.replace("https://app.locatedesk.test/multi");
+if (location.pathname === "/complete") {
+  storage.setItem("demo", "on");
+  document.cookie = "enabled=yes; SameSite=Strict; Secure; Path=/";
+  history.replaceState(null, "", "/sso");
+}
+if (location.pathname === "/sso" && !storage.getItem("demo"))
+  location.replace("https://identity.locatedesk.test/signin");
+function paint() {
+  const active = storage.getItem("demo") && document.cookie.includes("enabled=yes");
+  document.body.style.background = !active ? "#ce2424" : storage.getItem("demo") === "on" ? "#18b448" : "#ce24dc";
+  document.querySelector("button").textContent = active ? "Signed in" : "Demo sign in";
+}
+function signIn(account) {
+  storage.setItem("demo", account);
+  document.cookie = "enabled=yes; SameSite=Strict; Secure; Path=/";
+  paint();
+}
+window.addEventListener("message", event => {
+  if (event.origin === "https://identity.locatedesk.test" && event.data === "done") signIn("on");
+});
+document.querySelectorAll("button").forEach(button => button.onclick = () => {
+  if (location.pathname === "/popup") {
+    if (button.id === "alternate") window.open("/details", "_blank", "noopener");
+    else window.open("https://identity.locatedesk.test/popup", "sign-in", "width=420,height=640");
+    return;
+  }
+  if (location.pathname === "/external") {
+    location.href = "https://identity.locatedesk.test/signin?private=not-for-viewers";
+    return;
+  }
+  signIn(button.id === "enter" ? "on" : "second");
+});
+document.querySelector("input").oninput = event => {
+  if (event.target.value === "tab") document.body.style.background = "#1433dc";
+};
+paint();
+if (location.pathname === "/details") document.body.style.background = "#1433dc";
+// The login form itself always starts signed out. The authenticated SPA lives on a hash route.
+if (location.pathname === "/login-form" || location.pathname === "/app" && location.hash !== "#/orders")
+  document.body.style.background = "#ce2424";
+</script></html>

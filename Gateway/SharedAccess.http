@@ -1,0 +1,59 @@
+# Use the local admin console's signed-in HTTP client and an existing website ID.
+# The WebSocket preview and the confirmation inside it stay in that same session.
+@admin = http://localhost:5180
+@id = s-example
+@device = use-an-existing-device-id
+# Read the matching row's accessVersion before each assignment change. Stale or missing versions return 409.
+@siteVersion = 0
+@deviceVersion = 0
+
+### Read the current versions in dashboard.sites and dashboard.devices.
+GET {{admin}}/api/admin
+
+### Rename only, without replacing any assignments.
+POST {{admin}}/api/admin/devices/{{device}}
+Origin: {{admin}}
+X-Desk: 1
+Content-Type: application/json
+
+{ "action": "rename", "name": "Meeting room" }
+
+### Replace an existing device's shortcut assignments (204). [] means none, null means all.
+POST {{admin}}/api/admin/devices/{{device}}
+Origin: {{admin}}
+X-Desk: 1
+Content-Type: application/json
+
+{ "action": "edit", "sites": ["{{id}}"], "accessVersion": {{deviceVersion}} }
+
+### Preview requires a local, authenticated WebSocket upgrade (400 for ordinary GET; 401 without admin sign-in).
+GET {{admin}}/api/admin/sites/{{id}}/preview
+Origin: {{admin}}
+
+### An unrelated origin cannot open a preview (403).
+GET {{admin}}/api/admin/sites/{{id}}/preview
+Origin: https://other.example
+
+### Limit this shortcut to approved device IDs from the admin view (204). [] means no devices.
+POST {{admin}}/api/admin/sites/{{id}}
+Origin: {{admin}}
+X-Desk: 1
+Content-Type: application/json
+
+{ "action": "limit-devices", "deviceIds": ["{{device}}"], "accessVersion": {{siteVersion}} }
+
+### Follow existing and future device assignments again (204).
+POST {{admin}}/api/admin/sites/{{id}}
+Origin: {{admin}}
+X-Desk: 1
+Content-Type: application/json
+
+{ "action": "inherit-devices", "accessVersion": {{siteVersion}} }
+
+### End shared access and return this shortcut to Standard (204).
+POST {{admin}}/api/admin/sites/{{id}}
+Origin: {{admin}}
+X-Desk: 1
+Content-Type: application/json
+
+{ "action": "stop-sharing" }

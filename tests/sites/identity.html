@@ -1,0 +1,11 @@
+<!doctype html><html lang="en">
+<meta charset="utf-8"><title>Offline identity service</title>
+<style>body { margin:0; background:#edb72e }button { width:250px;height:70px;font-size:22px }</style>
+<button type="button" onclick="location.replace('https://shared.locatedesk.test/complete')">Return to website</button>
+<script>
+if (location.pathname === "/popup") document.querySelector("button").onclick = () => {
+  window.opener.postMessage("done", "https://shared.locatedesk.test");
+  window.close();
+};
+</script>
+</html>

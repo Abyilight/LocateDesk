@@ -1,0 +1,23 @@
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.7 "Segoe UI","Microsoft JhengHei",sans-serif;color:#292243;background:#f5f3ff}
+main{margin:auto;width:min(92%,850px);padding:46px 0}
+header,.line{display:flex;gap:14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+header{border-bottom:1px solid #8684be44;padding-bottom:25px;color:#7551d3;font-size:15px;letter-spacing:2px}
+h1{margin:40px 0 8px;line-height:1.25}p{opacity:.78;margin:0;font-size:15px}
+section,article{padding:25px 30px;background:#fff;border:1px solid #d9d6ec;border-radius:18px;margin:25px 0}
+button,input,textarea{font:inherit;padding:10px 16px;border:0;border-radius:9px;color:inherit}
+input,textarea{border:1px solid #888ab155}
+textarea{display:block;margin:12px 0 18px;width:100%;resize:vertical;min-height:110px}
+button{background:#6546cd;color:#fff;cursor:pointer;font-weight:600}
+button:disabled{opacity:.5}
+.line,small{font-size:14px}
+#status{color:#6546cd}
+article{margin:14px 0;white-space:pre-wrap;overflow-wrap:anywhere}small{opacity:.62;display:block}
+.pulse{background:#081524;color:#daf3ff}
+.pulse section,.pulse input{background:#112338;border-color:#304154}
+.pulse header,.pulse #status{color:#54e7c8}
+.pulse button{background:#44dcb9;color:#00261f}
+.pulse strong{font:600 46px/1.6 Consolas,monospace;display:block}
+.pulse input{margin-left:8px}.pulse input::placeholder{color:#9cb3cf}
+canvas{width:100%;margin-bottom:10px}
+@media(max-width:500px){section,article{padding:16px}.pulse input{width:100%;margin:5px 0}}

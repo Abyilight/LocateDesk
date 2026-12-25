@@ -1,0 +1,40 @@
+<!doctype html><html lang="en">
+<meta charset="utf-8"><title>Offline display lab</title>
+<style>
+  body{margin:0;background:#151c29;color:white;font:16px sans-serif}
+  button,input{height:56px;width:162px;font:inherit;box-sizing:border-box}
+  #indicator{position:fixed;bottom:0;right:0;background:#ce2424;width:90px;height:90px}
+  #board{display:block;width:100vw;height:calc(100vh - 66px)}
+</style>
+<button id="toggle">Toggle indicator</button><input aria-label="Note">
+<canvas id="board"></canvas><div id="indicator"></div>
+<script>
+// Synthetic, offline changing data to exercise frame congestion. No real
+// account, orders or external scripts are involved.
+let step = 0, active = false;
+const board = document.querySelector("canvas"), g = board.getContext("2d");
+function size() { board.width = innerWidth; board.height = innerHeight - 66; }
+addEventListener("resize", size); size();
+const updates = setInterval(() => {
+  g.fillStyle = "#151c29"; g.fillRect(0, 0, board.width, board.height);
+  g.font = "16px monospace";
+  for (let y = 30; y < board.height; y += 37) {
+    for (let x = 18; x < board.width; x += 185) {
+      g.fillStyle = ((step + x + y) % 5) ? "#c1dcfd" : "#dcb574";
+      g.fillText("Row " + y + " : " + ((x * 7 + y * 3 + step) % 10000), x, y);
+    }
+  }
+  step++;
+}, 35);
+// Keep the same pixels and controls but stop the background data feed.
+document.addEventListener("keydown", e => { if (e.key === "Escape") clearInterval(updates); });
+const indicator = document.querySelector("#indicator");
+document.addEventListener("wheel", () => { indicator.style.background = "#1433dc"; });
+document.querySelector("button").onclick = () => {
+  active = !active;
+  indicator.style.background = active ? "#18b448" : "#ce2424";
+};
+document.querySelector("input").oninput = e => {
+  if (e.target.value === "sample") indicator.style.background = "#1433dc";
+};
+</script></html>
