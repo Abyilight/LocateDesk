@@ -1,0 +1,35 @@
+**/bin/
+**/obj/
+**/node_modules/
+web/dist/
+Gateway/wwwroot/assets/
+.local/
+release/
+*.user
+*.pfx
+*.db*
+*.log
+*.key
+*.pem
+.env
+**/desk-data/
+
+# Workstation settings, local credentials and test output
+.vs/
+.vscode/*
+!.vscode/tasks.json
+.env.*
+!.env.example
+*.p12
+*.sqlite*
+appsettings.*.json
+playwright-report/
+test-results/
+
+# Local measurements and exported manuals, videos and archives
+/Artemis-performance.md
+/output/
+/LocateDesk-*.mp4
+/LocateDesk-*.zip
+/LocateDesk-*.png
+/LocateDesk-*/
