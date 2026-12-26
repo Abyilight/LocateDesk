@@ -2,6 +2,8 @@
 
 [简体中文使用说明](./README.zh-CN.md) · [English guide](#quick-start) · [下载免安装版和图解手册 / Download ZIP and illustrated guide](https://github.com/Abyilight/LocateDesk/releases/latest)
 
+[图片和视频 / Media library](https://github.com/Abyilight/LocateDesk/tree/main/docs/media) · [产品介绍 / Overview · 0:56](https://github.com/Abyilight/LocateDesk/releases/download/v2026.12.26/LocateDesk-Overview-zh-CN.mp4) · [完整教程 / Tutorial · 2:00](https://github.com/Abyilight/LocateDesk/releases/download/v2026.12.26/LocateDesk-Tutorial-Full-zh-CN.mp4) · [性能实测 / Benchmarks](https://github.com/Abyilight/LocateDesk/blob/main/docs/performance.md)
+
 LocateDesk 让管理员在 Windows 服务器上管理设备访问权限和网站快捷方式。用户既可以用自己的浏览器访问网站，也可以在获得授权后使用服务器上已登录的共享账号。客户端无需安装软件，也不会看到服务器桌面。
 
 **快速开始：** 下载 `LocateDesk-win-x64.zip`，完整解压到新文件夹。在可信的局域网内运行 `Start-Server.cmd`。首次使用时，在服务器本机打开控制台显示的 **Admin** 地址并设置密码。其他设备打开 **LAN** 地址后，由管理员核对并批准访问。
@@ -11,6 +13,8 @@ GitHub 自动生成的 **Source code** 压缩包仅供开发使用，不能直�
 LocateDesk manages device access and website connections on a Windows server. Standard websites run in each user's own browser. For **Shared access**, an administrator signs in once in an isolated server browser. Approved devices open their own tabs in that signed-in session. There is no desktop sharing or client installation.
 
 **Windows x64:** Download `LocateDesk-win-x64.zip` to run the app. GitHub’s **Source code** archives are for development only. See [Build and verification](#build-and-verification) to build from source.
+
+[![共享网站操作手册 / Shared access guide](./docs/media/quickstart-en.png)](https://github.com/Abyilight/LocateDesk/tree/main/docs/media)
 
 ## Quick start
 

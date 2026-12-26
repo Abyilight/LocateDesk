@@ -39,6 +39,12 @@ for (const path of ["Start.cmd", "scripts/Start-Server.cmd", "README.md", "READM
   copyFileSync(path, join(source, name));
   files.push(name);
 }
+// Keep both README previews available offline without bundling the full gallery.
+mkdirSync(join(source, "docs/media"), { recursive: true });
+for (const path of ["docs/media/quickstart-en.png", "docs/media/quickstart-zh-CN.png"]) {
+  copyFileSync(path, join(source, path));
+  files.push(path);
+}
 for (const path of ["desk.svg", "index.html", "symbol.svg", "events.js", "assets/app.js", "assets/app.css",
   "assets/app.js.LEGAL.txt", "assets/viewer.js", "assets/viewer.js.LEGAL.txt"])
   for (const ext of ["", ".br", ".gz"]) files.push("wwwroot/" + path + ext);

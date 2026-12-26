@@ -2,7 +2,11 @@
 
 **简体中文** · [English](./README.md) · [下载免安装版和图解手册](https://github.com/Abyilight/LocateDesk/releases/latest)
 
+[全部图片和视频](https://github.com/Abyilight/LocateDesk/tree/main/docs/media) · [产品介绍 · 56 秒](https://github.com/Abyilight/LocateDesk/releases/download/v2026.12.26/LocateDesk-Overview-zh-CN.mp4) · [完整教程 · 2 分钟](https://github.com/Abyilight/LocateDesk/releases/download/v2026.12.26/LocateDesk-Tutorial-Full-zh-CN.mp4) · [性能实测](https://github.com/Abyilight/LocateDesk/blob/main/docs/performance.md)
+
 LocateDesk 让管理员在一台 Windows 服务器上管理局域网内的设备和网站访问权限。客户端只需要浏览器。普通网站使用各自的登录状态；共享网站使用服务器上已登录的账号，每台设备可以独立打开标签页。客户端看不到服务器桌面。
+
+[![共享网站操作手册](./docs/media/quickstart-zh-CN.png)](https://github.com/Abyilight/LocateDesk/tree/main/docs/media)
 
 ## 首次启动
 
