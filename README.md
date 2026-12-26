@@ -1,10 +1,16 @@
-# LocateDesk · Windows LAN browser gateway
+# LocateDesk · Windows 局域网浏览器网关 / Windows LAN browser gateway
 
-**Windows x64** · [Download the portable ZIP and Chinese guide / 下載免安裝版與中文圖解手冊](https://github.com/Abyilight/LocateDesk/releases/latest) · [Build from source](#build-and-verification)
+[简体中文使用说明](./README.zh-CN.md) · [English guide](#quick-start) · [下载免安装版和图解手册 / Download ZIP and illustrated guide](https://github.com/Abyilight/LocateDesk/releases/latest)
 
-請下載 `LocateDesk-win-x64.zip` 並完整解壓，在可信任的區域網路中執行 `Start-Server.cmd`。首次使用請在伺服器本機設定管理員密碼。GitHub 自動產生的 **Source code** 壓縮檔只包含原始碼，不能直接執行。
+LocateDesk 让管理员在 Windows 服务器上管理设备访问权限和网站快捷方式。用户既可以用自己的浏览器访问网站，也可以在获得授权后使用服务器上已登录的共享账号。客户端无需安装软件，也不会看到服务器桌面。
+
+**快速开始：** 下载 `LocateDesk-win-x64.zip`，完整解压到新文件夹。在可信的局域网内运行 `Start-Server.cmd`。首次使用时，在服务器本机打开控制台显示的 **Admin** 地址并设置密码。其他设备打开 **LAN** 地址后，由管理员核对并批准访问。
+
+GitHub 自动生成的 **Source code** 压缩包仅供开发使用，不能直接运行。
 
 LocateDesk manages device access and website connections on a Windows server. Standard websites run in each user's own browser. For **Shared access**, an administrator signs in once in an isolated server browser. Approved devices open their own tabs in that signed-in session. There is no desktop sharing or client installation.
+
+**Windows x64:** Download `LocateDesk-win-x64.zip` to run the app. GitHub’s **Source code** archives are for development only. See [Build and verification](#build-and-verification) to build from source.
 
 ## Quick start
 
@@ -117,7 +123,7 @@ The server saves this test account's state per shortcut, independently of the ad
 
 ## LAN configuration
 
-The server launcher selects a private LAN automatically. For a fixed address or HTTPS, use **Start.cmd** instead. It listens locally only until you configure it. Choose one of the following configurations in [appsettings.json](./appsettings.json) in the release folder, save and restart. On other computers, use the **LAN portal** address under **Devices**, not `localhost`.
+The server launcher selects a private LAN automatically. For a fixed address or HTTPS, use **Start.cmd** instead. It listens locally only until you configure it. Choose one of the following configurations in `appsettings.json` in the release folder, save and restart. On other computers, use the **LAN portal** address under **Devices**, not `localhost`.
 
 ### Option 1: Private IP on a trusted LAN
 

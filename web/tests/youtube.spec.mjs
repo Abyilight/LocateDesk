@@ -7,13 +7,13 @@ const base = "http://192.0.2.1:21000";
 const nudge = "<ytd-feed-nudge-renderer>Try searching to get started</ytd-feed-nudge-renderer>";
 const native = '<ytd-rich-item-renderer><a href="/watch?v=jNQXAC9IVRw">Native video</a></ytd-rich-item-renderer>';
 
-async function fixture(page, content, beforeResponse = () => {}, early = false) {
+async function fixture(page, content, beforeResponse = () => {}, early = false, lang = "en") {
   const calls = [];
   await page.route("**/*", async route => {
     const url = new URL(route.request().url());
     if (url.origin !== base) return route.abort();
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html; charset=utf-8", body: `
-      <!DOCTYPE html><html dark lang="en"><head><script src="/home.js" ${early ? "data-ld-empty" : ""}></script></head>
+      <!DOCTYPE html><html dark lang="${lang}"><head><script src="/home.js" ${early ? "data-ld-empty" : ""}></script></head>
       <body>${early ? '<div id="home-container-skeleton"></div>' : ""}
       <ytd-page-manager><ytd-browse page-subtype="home">
         <ytd-rich-grid-renderer>${content}</ytd-rich-grid-renderer>
@@ -39,6 +39,13 @@ async function fixture(page, content, beforeResponse = () => {}, early = false) 
   await page.goto(base);
   return calls;
 }
+
+test("Chinese pages use Simplified Chinese for the video shelf and channel filter", async ({ page }) => {
+  await fixture(page, nudge, undefined, false, "zh-CN");
+  const shelf = page.locator("[data-ld-videos]");
+  await expect(shelf.getByRole("heading", { name: "公开视频" })).toBeVisible();
+  await expect(shelf.getByRole("navigation", { name: "按频道筛选" })).toBeVisible();
+});
 
 test("early guest home keeps the same links and selection when the app starts", async ({ page }) => {
   const calls = await fixture(page, "", undefined, true);

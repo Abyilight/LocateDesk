@@ -45,7 +45,7 @@
   function createShelf(section) {
     const zh = (document.documentElement.lang || navigator.language).startsWith("zh");
     const date = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
-    const title = zh ? "公開影片" : "Public videos";
+    const title = zh ? "公开视频" : "Public videos";
     section.setAttribute("aria-label", "LocateDesk · " + title);
     const bar = element("header");
     bar.append(element("h2", title), element("span", zh ? "由 LocateDesk 提供" : "via LocateDesk"));
@@ -105,7 +105,7 @@
     const all = [], extra = [];
     let selected = all, remaining = channels.length;
     const filters = element("nav");
-    filters.setAttribute("aria-label", zh ? "選擇頻道" : "Filter by channel");
+    filters.setAttribute("aria-label", zh ? "按频道筛选" : "Filter by channel");
     function filter(label, items) {
       const button = element("button", label);
       button.type = "button";

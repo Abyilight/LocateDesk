@@ -34,7 +34,7 @@ const playwright = Object.entries(assets.libraries).find(([name]) => name.starts
 files.push(...playwright.files.filter(name =>
   name.startsWith(".playwright/package/") || name === ".playwright/node/LICENSE" ||
   name === ".playwright/node/win32_x64/node.exe"));
-for (const path of ["Start.cmd", "scripts/Start-Server.cmd", "README.md"]) {
+for (const path of ["Start.cmd", "scripts/Start-Server.cmd", "README.md", "README.zh-CN.md"]) {
   const name = basename(path);
   copyFileSync(path, join(source, name));
   files.push(name);
