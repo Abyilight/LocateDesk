@@ -66,7 +66,7 @@ public static class Portal
     {
         // A tab may keep running the previous bundle through a server restart, even with no-store.
         var rootPath = app.Environment.WebRootPath;
-        var version = AssetVersion(rootPath, "index.html", "assets/app.js", "assets/app.css", "events.js");
+        var version = AssetVersion(rootPath, "index.html", "assets/app.js", "assets/display-worker.js", "assets/app.css", "events.js");
         var page = File.ReadAllText(Path.Combine(rootPath, "index.html"))
             .Replace("/assets/app.js", "/assets/app.js?v=" + version)
             .Replace("/assets/app.css", "/assets/app.css?v=" + version);
@@ -75,7 +75,7 @@ public static class Portal
             if (c.Request.Path.StartsWithSegments("/api")) c.Response.Headers["X-Desk-UI"] = version;
             // Only the current, content-versioned portal files may be reused.
             // Keep documents, API data and unversioned requests out of the cache.
-            else if (c.Request.Path.Value is "/assets/app.js" or "/assets/app.css" or "/events.js" &&
+            else if (c.Request.Path.Value is "/assets/app.js" or "/assets/display-worker.js" or "/assets/app.css" or "/events.js" &&
                      c.Request.Query["v"] == version)
                 c.Response.OnStarting(static state =>
                 {

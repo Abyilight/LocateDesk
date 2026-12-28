@@ -2,6 +2,12 @@
 // Every ordered packet advances the reference even if the UI skips a draw.
 const limit = 512 * 1024;
 
+export type FrameReference = { bytes: ArrayBuffer; stamp: number | undefined };
+
+export function isPatch(bytes: ArrayBuffer) {
+  return bytes.byteLength >= 16 && new DataView(bytes).getUint32(0) === 0x4c444431; // LDD1
+}
+
 function stamp(bytes: Uint8Array) {
   let value = 2166136261;
   for (let i = 0; i < bytes.length; i++) value = Math.imul(value ^ bytes[i]!, 16777619);
@@ -9,24 +15,25 @@ function stamp(bytes: Uint8Array) {
 }
 
 export class FrameDelta {
-  private previous: Uint8Array<ArrayBuffer> | undefined;
-  private previousStamp: number | undefined;
+  // A single owner at a time. The worker moves the compressed reference
+  // (not the displayed bitmap) between threads without copying it.
+  reference: FrameReference | undefined;
 
   reset() {
-    this.previous = undefined;
-    this.previousStamp = undefined;
+    this.reference = undefined;
   }
 
   decode(bytes: ArrayBuffer): Blob {
-    const source = this.previous, sourceStamp = this.previousStamp;
+    const previous = this.reference;
     this.reset(); // Any malformed patch requires a fresh key frame.
-    const packet = new DataView(bytes);
     let image = new Uint8Array(bytes);
     let imageStamp: number | undefined;
-    if (bytes.byteLength >= 16 && packet.getUint32(0) === 0x4c444431) { // LDD1
+    if (isPatch(bytes)) {
+      const packet = new DataView(bytes);
+      const source = previous && new Uint8Array(previous.bytes);
       const size = packet.getUint32(8, true);
       if (!source || size < 4096 || size > limit || bytes.byteLength >= size ||
-          packet.getUint32(4, true) !== (sourceStamp ?? stamp(source))) throw new Error("Missing display reference");
+          packet.getUint32(4, true) !== (previous.stamp ?? stamp(source))) throw new Error("Missing display reference");
       image = new Uint8Array(size);
       let dest = 0;
       for (let pos = 16; pos < bytes.byteLength;) {
@@ -53,10 +60,8 @@ export class FrameDelta {
     }
     if (image[0] !== 0xff || image[1] !== 0xd8 || image.at(-2) !== 0xff || image.at(-1) !== 0xd9)
       throw new Error("Expected a JPEG display frame");
-    if (image.length >= 4096 && image.length <= limit) {
-      this.previous = image;
-      this.previousStamp = imageStamp;
-    }
+    if (image.length >= 4096 && image.length <= limit)
+      this.reference = { bytes: image.buffer, stamp: imageStamp };
     return new Blob([image], { type: "image/jpeg" });
   }
 }

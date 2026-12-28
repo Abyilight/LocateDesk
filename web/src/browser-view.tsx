@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { Activity, ArrowLeft, ArrowRight, Keyboard, LoaderCircle, LockKeyhole, RotateCw, SlidersHorizontal, Users, X } from "lucide-react";
 import type { BrowserSettings, Site } from "./shared";
 import { BrowserOptions } from "./browser-options";
-import { FrameDelta } from "./frame-delta";
+import { isPatch } from "./frame-delta";
+import { DisplayDecoder } from "./display-decoder";
+import { DisplaySettings } from "./display-settings";
+import { ViewerFeedback } from "./viewer-feedback";
 import { receiveVideo } from "./rtc-viewer";
 import { StreamInfo, StreamMetrics } from "./stream-info";
 
@@ -18,6 +21,20 @@ function constrained() {
 const keys = new Set(["Enter", "Backspace", "Tab", "Delete", "ArrowLeft", "ArrowRight", "ArrowUp",
   "ArrowDown", "Home", "End", "Escape", "PageUp", "PageDown", " "]);
 
+const decisionMessages = {
+  queued: "Decisions queued. Keep this tab open.",
+  sending: "Sending decisions to Artemis…",
+  confirmed: "Artemis confirmed your decisions.",
+  expired: "Not sent. The offer expired or could not be verified. Review your quotes.",
+  withdrawn: "Not sent. The page changed or the wait ended. Review your quotes.",
+  invalid: "Not sent. The decisions could not be verified.",
+  full: "Not sent. The submission queue is full. Review your quotes.",
+  duplicate: "Duplicate submission blocked. Check Artemis History.",
+  stopped: "Not sent. A previous submission is unconfirmed. Check Artemis History.",
+  unknown: "Submission unconfirmed. Check Artemis History before submitting again."
+};
+type Decision = keyof typeof decisionMessages;
+
 // No upstream DOM or remote scripts are installed on the gateway origin.
 export function BrowserView({ preview, host, portal, name }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -32,6 +49,8 @@ export function BrowserView({ preview, host, portal, name }: Props) {
   const [popup, setPopup] = useState(false);
   const [options, setOptions] = useState(false);
   const [outside, setOutside] = useState("");
+  const [decision, setDecision] = useState<Decision>();
+  const pendingDecision = decision === "queued" || decision === "sending";
   const [settings, setSettings] = useState<BrowserSettings>(preview?.site.settings ?? { tabMode: false, domains: [] });
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
@@ -61,20 +80,32 @@ export function BrowserView({ preview, host, portal, name }: Props) {
     previewCommand.current?.("check", next);
   }
 
+  function closeInfo() {
+    setInfo(false);
+    if (matchMedia("(pointer: fine)").matches) input.current?.focus({ preventScroll: true });
+  }
+
   useEffect(() => { dialog.current?.showModal(); }, []);
   useEffect(() => {
     const screen = canvas.current!;
     const keyboard = input.current!;
     const display = screen.getContext("2d", { alpha: false })!;
-    let open = true, shown = false, drawing = false, generation = 0;
+    let open = true, shown = false, generation = 0;
     let layout = 0, incomingView = 0, acknowledged = 0, transitioning = false;
     let pointer: number | undefined, composition: number | undefined;
-    let pending: { image: Blob; sequence: number } | undefined, mouse: Position | undefined, touch: Position | undefined;
+    let mouse: Position | undefined, touch: Position | undefined;
     let wheel: (Position & { dx: number; dy: number }) | undefined;
     let adaptive = false, received = 0, resizing = 0;
     let moving = false, frame = 0, deadline = 0;
     view.current = 0;
-    setOutside("");
+    setOutside(""); setDecision(undefined);
+    let hideDecision = 0;
+    let inPopup = false;
+    // Keep a pending opener distinct from its popup even during a resize
+    // or server disconnect, when the canvas and its notices disappear.
+    const uncertain = new Set<boolean>();
+    const connectionError = (message: string) => setError(uncertain.size
+      ? message + " Check Artemis History before submitting again." : message);
     setStream("pending"); setQuality("auto");
     setReady(false); setError(""); setPublishing(false); setCurrentHost(""); setChecking(false); setPopup(false);
     const path = id ? "/api/admin/sites/" + id + "/preview" : "/.locatedesk/view";
@@ -82,7 +113,11 @@ export function BrowserView({ preview, host, portal, name }: Props) {
     setInfo(false);
     const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + path);
     ws.binaryType = "arraybuffer";
-    const delta = new FrameDelta();
+    const preferences = new DisplaySettings(!id);
+    const feedback = new ViewerFeedback(stats, (type, data) => {
+      if (open && (type !== "move" || shown && ws.bufferedAmount < 8192)) send(type, data);
+    });
+    const stopMonitoring = id ? undefined : stats.startMonitoring();
     let video: ReturnType<typeof receiveVideo> | undefined, offer = 0;
     setFast(false); setCanVideo(false); setVideoStatus("");
     function leaveVideo(reason = "") {
@@ -98,6 +133,7 @@ export function BrowserView({ preview, host, portal, name }: Props) {
       video?.close(); video = undefined;
       setVideoStatus("");
       setQuality(value);
+      preferences.select(value);
       send("quality", { value, constrained: constrained() });
       if (value !== "video") return;
       setVideoStatus("Connecting video…");
@@ -106,7 +142,7 @@ export function BrowserView({ preview, host, portal, name }: Props) {
         video = receiveVideo(++offer, send, element => {
           if (!open || !shown || !incomingView || view.current !== incomingView || !video?.live) return;
           display.drawImage(element, 0, 0, screen.width, screen.height);
-          stats.draw(true);
+          stats.draw(true, element.videoWidth, element.videoHeight);
         }, setVideoStatus, fallback);
       } catch {
         setQuality("ultra"); setVideoStatus("Video unavailable · Using Ultra");
@@ -119,21 +155,25 @@ export function BrowserView({ preview, host, portal, name }: Props) {
       deadline = window.setTimeout(() => {
         if (!open || shown) return;
         clear(); ws.close(); setOptions(false); setPublishing(false); setPopup(false);
-        setError("No picture arrived from the server browser. Check the website connection and try again.");
+        connectionError("No picture arrived from the server browser. Check the website connection and try again.");
       }, 45000);
     };
-    function acknowledge(sequence: number) {
+    function acknowledge(sequence: number, restoreMs = 0, decodeMs = 0) {
       if (adaptive && sequence > acknowledged) {
         acknowledged = sequence;
-        send("painted", { frame: sequence });
+        send("painted", feedback.enabled && view.current ? {
+          frame: sequence, clientMs: Math.round(restoreMs + decodeMs),
+          restoreMs: Math.round(restoreMs), busyMs: stats.takeBusyMs()
+        } : { frame: sequence });
       }
     }
     function retire() {
       leaveVideo();
-      delta.reset();
+      decoder.reset();
+      feedback.reset();
       // Invalidate both the visible target and any in-progress bitmap decode.
       // Release the slow viewer's delivery slot even when discarding a frame.
-      generation++; pending = undefined; shown = false; setReady(false);
+      generation++; shown = false; setReady(false);
       view.current = incomingView = 0;
       mouse = touch = wheel = undefined; pointer = undefined;
       keyboard.value = "";
@@ -163,6 +203,7 @@ export function BrowserView({ preview, host, portal, name }: Props) {
       stats.connected = performance.now() - stats.start;
       viewport = size();
       if (open) send("open", { ...viewport, adaptive: true, delta: true, constrained: constrained(), sharingVersion,
+        metrics: !id, focused: document.hasFocus(), quality: preferences.mode, initialLevel: preferences.initialLevel,
         value: id ? undefined : location.pathname + location.search + location.hash });
     };
     const resize = new ResizeObserver(() => {
@@ -180,63 +221,80 @@ export function BrowserView({ preview, host, portal, name }: Props) {
     resize.observe(screen);
     const visibility = () => {
       if (!open || !adaptive) return;
-      if (document.hidden) { leaveVideo(); clearTimeout(deadline); }
+      if (document.hidden) { leaveVideo(); clearTimeout(deadline); feedback.pause(); }
       else if (!shown) waitForFrame();
       send("visibility", { value: document.hidden ? "hidden" : "visible" });
+      if (!document.hidden) feedback.resume();
     };
+    const focus = () => {
+      if (open && feedback.enabled && !document.hidden) send("focus", { focused: document.hasFocus() });
+    };
+    window.addEventListener("focus", focus);
+    window.addEventListener("blur", focus);
     document.addEventListener("visibilitychange", visibility);
 
-    async function draw() {
-      if (drawing) return;
-      drawing = true;
-      try {
-        while (pending && open) {
-          const { image, sequence } = pending, version = generation; pending = undefined;
-          const started = performance.now();
-          const bitmap = await createImageBitmap(image);
-          if (open && version === generation && incomingView && !video?.live && sequence > acknowledged) {
-            if (screen.width !== bitmap.width) screen.width = bitmap.width;
-            if (screen.height !== bitmap.height) screen.height = bitmap.height;
-            display.drawImage(bitmap, 0, 0);
-            stats.draw(false);
-            stats.decoded = performance.now() - started;
-            // Cumulative delivery acknowledgements include skipped old frames.
-            view.current = incomingView;
-            acknowledge(sequence);
-            if (!shown) {
-              shown = true; clearTimeout(deadline); setReady(true);
-              if (matchMedia("(pointer: fine)").matches) keyboard.focus({ preventScroll: true });
-            }
-          }
-          bitmap.close();
-        }
-      } catch { ws.close(); }
-      finally { drawing = false; }
-    }
+    const decoder = new DisplayDecoder(({ bitmap, sequence, restoreMs, decodeMs, worker, staged }) => {
+      if (!open || !incomingView || video?.live || sequence <= acknowledged) return;
+      const started = performance.now();
+      if (screen.width !== bitmap.width) screen.width = bitmap.width;
+      if (screen.height !== bitmap.height) screen.height = bitmap.height;
+      display.drawImage(bitmap, 0, 0);
+      const paintMs = performance.now() - started;
+      if (worker) decoder.observeDraw(paintMs, decodeMs, staged);
+      const drawMs = decodeMs + paintMs;
+      stats.draw(false);
+      stats.picture(restoreMs, drawMs, bitmap.width, bitmap.height, worker, staged);
+      // Only a successful draw may activate a replacement input target.
+      view.current = incomingView;
+      acknowledge(sequence, restoreMs, drawMs);
+      if (feedback.enabled) preferences.observe(stats.profile);
+      if (!shown) {
+        shown = true; clearTimeout(deadline); setReady(true);
+        if (matchMedia("(pointer: fine)").matches) keyboard.focus({ preventScroll: true });
+      }
+    }, () => ws.close());
     ws.onmessage = e => {
       if (!open) return;
       if (e.data === "shared" && id) { open = false; done.current?.(true); }
       else if (e.data instanceof ArrayBuffer || e.data instanceof Blob) {
         const sequence = ++received;
         stats.bytes += e.data instanceof Blob ? e.data.size : e.data.byteLength;
-        if (e.data instanceof ArrayBuffer && e.data.byteLength >= 16 && new DataView(e.data).getUint32(0) === 0x4c444431)
+        if (e.data instanceof ArrayBuffer && isPatch(e.data))
           stats.patches++;
         if (!incomingView || transitioning) { acknowledge(sequence); return; }
         // Advance the reference even when the pending picture will be skipped.
-        try {
-          const image = e.data instanceof Blob ? e.data : delta.decode(e.data);
-          pending = { image, sequence }; void draw();
-        } catch { ws.close(); }
+        decoder.submit(e.data, sequence);
       }
       else {
         const status = e.data === "checking" ? null : JSON.parse(e.data);
+        if (status?.receipt) { feedback.receipt(status); return; }
+        if (status?.decision) {
+          if (status.decision === "clear") {
+            clearTimeout(hideDecision);
+            setDecision(undefined);
+          } else if (!id && Object.hasOwn(decisionMessages, status.decision)) {
+            if (["queued", "sending", "unknown", "duplicate"].includes(status.decision)) uncertain.add(inPopup);
+            else uncertain.delete(inPopup);
+            clearTimeout(hideDecision);
+            setDecision(status.decision);
+            if (status.decision === "confirmed")
+              hideDecision = window.setTimeout(() => setDecision(undefined), 3500);
+          }
+          return;
+        }
         if (status?.rtc) {
           video?.signal(status);
-          if (video?.live) { pending = undefined; acknowledge(received); }
+          if (video?.live) acknowledge(received);
           return;
         }
         if (status?.stream) {
           adaptive = true; setStream(status.stream);
+          if (status.policy) stats.policy(status.policy);
+          if (status.metrics && !id && !feedback.enabled) {
+            feedback.enabled = true;
+            setQuality(preferences.mode);
+            feedback.resume();
+          }
           if (status.startup) stats.server = status.startup;
           setFast(!!status.delta);
           setCanVideo(!id && !!status.video && typeof RTCPeerConnection === "function" &&
@@ -254,21 +312,24 @@ export function BrowserView({ preview, host, portal, name }: Props) {
         if (!status) { transitioning = false; setChecking(true); setCurrentHost(""); setPopup(false); }
         else {
           incomingView = status.view;
-          setCurrentHost(status.host); setPopup(status.popup);
+          inPopup = !!status.popup;
+          setCurrentHost(status.host); setPopup(inPopup);
         }
       }
     };
     function clear() {
-      open = false; view.current = 0; pending = undefined; clearTimeout(deadline);
-      video?.close(); video = undefined; delta.reset();
+      open = false; view.current = 0; clearTimeout(deadline); clearTimeout(hideDecision);
+      video?.close(); video = undefined; decoder.close();
+      feedback.pause(); stopMonitoring?.();
+      mouse = wheel = undefined;
       display.clearRect(0, 0, screen.width, screen.height);
       keyboard.value = "";
     }
     ws.onclose = e => {
       if (!open) return;
       clear(); setReady(false); setPublishing(false); setOptions(false); setPopup(false);
-      setError(e.reason || (id ? "Preview ended. Close it and reopen the website to load the latest settings." : shown ? adaptive ?
-        "This session ended. Reconnect opens a new tab. Check any pending action before submitting it again." :
+      connectionError(e.reason || (id ? "Preview ended. Close it and reopen the website to load the latest settings." : shown ? adaptive ?
+        "This session ended. Reconnect opens a new tab." + (uncertain.size ? "" : " Check any pending action before submitting it again.") :
         "This session ended. Check your access or reopen the shortcut." :
         "Cannot connect to the server browser. Check access or close an unused shared tab."));
     };
@@ -281,7 +342,7 @@ export function BrowserView({ preview, host, portal, name }: Props) {
       };
     };
     function flushMovement() {
-      if (wheel) { send("scroll", wheel); wheel = undefined; }
+      if (wheel) { feedback.dispatch("scroll", wheel); wheel = undefined; }
       if (mouse && ws.bufferedAmount < 8192) send("move", mouse);
       mouse = undefined;
     }
@@ -297,6 +358,7 @@ export function BrowserView({ preview, host, portal, name }: Props) {
       });
     }
     function scroll(pos: Position, dx: number, dy: number) {
+      feedback.cancelHover();
       wheel = { ...pos, dx: (wheel?.dx ?? 0) + dx, dy: (wheel?.dy ?? 0) + dy };
       queueMovement();
     }
@@ -304,6 +366,7 @@ export function BrowserView({ preview, host, portal, name }: Props) {
       if (e.button || !shown || pointer !== undefined) return;
       e.preventDefault();
       pointer = e.pointerId;
+      feedback.cancelHover();
       mouse = undefined; flushMovement();
       screen.setPointerCapture(e.pointerId);
       if (e.pointerType === "touch") { touch = point(e); moving = false; return; }
@@ -320,6 +383,7 @@ export function BrowserView({ preview, host, portal, name }: Props) {
         }
         return;
       }
+      if (pointer === undefined) { feedback.hover(pos); return; }
       mouse = pos;
       queueMovement();
     };
@@ -328,10 +392,10 @@ export function BrowserView({ preview, host, portal, name }: Props) {
       pointer = undefined;
       mouse = undefined; flushMovement();
       if (touch) {
-        if (!moving && e.type === "pointerup") { send("down", touch); send("up", touch); }
+        if (!moving && e.type === "pointerup") { send("down", touch); feedback.dispatch("up", touch); }
         touch = undefined;
       } else if (e.type === "pointercancel") send("cancel");
-      else send("up", point(e));
+      else feedback.dispatch("up", point(e));
     };
     screen.onwheel = e => {
       e.preventDefault();
@@ -349,12 +413,12 @@ export function BrowserView({ preview, host, portal, name }: Props) {
       } else if (!keys.has(value)) return;
       else if (value === " ") value = "Space";
       else if (value === "Tab" && e.shiftKey) value = "Shift+Tab";
-      e.preventDefault(); send("key", { value });
+      e.preventDefault(); feedback.dispatch("key", { value });
     };
     const text = (accept: boolean) => {
       const value = keyboard.value;
       keyboard.value = "";
-      if (accept && open && shown && value && value.length <= 4096) send("text", { value });
+      if (accept && open && shown && value && value.length <= 4096) feedback.dispatch("text", { value });
     };
     const beginComposition = () => { composition = shown ? generation : -1; };
     const endComposition = () => {
@@ -378,6 +442,8 @@ export function BrowserView({ preview, host, portal, name }: Props) {
       keyboard.removeEventListener("compositionend", endComposition);
       window.removeEventListener("pagehide", hide);
       window.removeEventListener("pageshow", restore);
+      window.removeEventListener("focus", focus);
+      window.removeEventListener("blur", focus);
       document.removeEventListener("visibilitychange", visibility);
       cancelAnimationFrame(frame); cancelAnimationFrame(resizing); resize.disconnect(); hide(); socket.current = null;
     };
@@ -394,7 +460,7 @@ export function BrowserView({ preview, host, portal, name }: Props) {
         <LockKeyhole/><strong title={currentHost || configured}>{currentHost || configured}</strong>
         {videoStatus && <span className="video-status" role="status" title={videoStatus}>{videoStatus}</span>}
         {!preview && <button type="button" className="icon" aria-label="Display statistics" title="Display statistics"
-          aria-expanded={info} onClick={() => setInfo(!info)}><Activity/></button>}
+          aria-expanded={info} onClick={() => info ? closeInfo() : setInfo(true)}><Activity/></button>}
       </div>
       {popup && <button className="btn light" disabled={!ready} onClick={() => send("close-popup")}><X/>Close popup</button>}
       {stream && <select className="stream-quality" aria-label="Stream quality" value={quality} disabled={stream === "pending"}
@@ -437,7 +503,15 @@ export function BrowserView({ preview, host, portal, name }: Props) {
     <div className="browser-stage">
       <canvas ref={canvas} aria-label="Server browser"/>
       <textarea ref={input} aria-label="Website keyboard" autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false}/>
-      {info && ready && metrics.current && <StreamInfo metrics={metrics.current} close={() => setInfo(false)}/>}
+      {info && ready && metrics.current && <StreamInfo metrics={metrics.current} close={closeInfo}
+        onReset={() => { changeQuality.current?.("auto"); closeInfo(); }}/>}
+      {ready && decision && <div className="outside-notice decision-notice"
+        role={pendingDecision || decision === "confirmed" ? "status" : "alert"}>
+        {pendingDecision && <LoaderCircle className="spin"/>}
+        <span>{decisionMessages[decision]}</span>
+        {!pendingDecision && <button className="icon" aria-label="Dismiss submission notice"
+          onClick={() => setDecision(undefined)}><X/></button>}
+      </div>}
       {ready && outside && <div className="outside-notice" role="status">
         <span><strong>{outside}</strong> is outside this shared app. The link was not opened.</span>
         <button className="icon" aria-label="Dismiss notice" onClick={() => setOutside("")}><X/></button>

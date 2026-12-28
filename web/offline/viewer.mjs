@@ -12,7 +12,7 @@ const ready = page => expect(button(page, "Reload website")).toBeEnabled();
 
 // Control delivery of the host label, JPEG bytes and decode independently.
 // No native socket, local listener or login page is involved.
-async function setup(page, path) {
+async function setup(page, path, metrics = false) {
   await page.addInitScript(() => {
     window.sent = [];
     window.WebSocket = class {
@@ -39,14 +39,66 @@ async function setup(page, path) {
     await button(page, "Sign in again").click();
   }
   await expect.poll(async () => (await sent(page))[0]?.type).toBe("open");
-  await page.evaluate(async () => {
+  await page.evaluate(async metrics => {
     const canvas = document.createElement("canvas");
     window.jpeg = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg"));
-    window.ws.receive(JSON.stringify({ stream: "sharp" }));
-  });
+    window.ws.receive(JSON.stringify({ stream: "sharp", delta: true, metrics }));
+  }, metrics);
   await status(page, 1, 0);
   await picture(page);
   await ready(page);
+}
+
+async function checkPacing(page) {
+  await setup(page, "/offline-view", true);
+  const canvas = page.locator("canvas");
+  const burst = () => canvas.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    for (let i = 0; i < 240; i++)
+      el.dispatchEvent(new PointerEvent("pointermove", { pointerId: 1, pointerType: "mouse",
+        clientX: rect.left + i, clientY: rect.top + 10 }));
+    return window.sent.filter(m => m.type === "move");
+  });
+  const first = await burst();
+  expect(first).toHaveLength(1);
+  expect(first[0].tick).toBeGreaterThan(0);
+  const reply = (receipt, data) => page.evaluate(note => window.ws.receive(JSON.stringify(note)), { receipt, ...data });
+  await reply(first[0].tick, { dispatchMs: 2 });
+  await expect.poll(async () => (await actions(page)).at(-1)?.x).toBe(239);
+  const last = (await actions(page)).at(-1);
+  // A pending hover must not land after a new press, even on a late receipt.
+  await burst();
+  await canvas.click({ position: { x: 55, y: 60 } });
+  await reply(last.tick, { dispatchMs: 4 });
+  const clicked = (await actions(page)).slice(-2);
+  expect(clicked.map(m => [m.type, m.x, m.y])).toEqual([["down", 55, 60], ["up", 55, 60]]);
+  await reply(clicked[1].tick, { dispatchMs: 7 });
+  await page.keyboard.type("a");
+  expect((await actions(page)).at(-1).value).toBe("a");
+  const sample = (await sent(page)).filter(m => m.type === "probe").at(-1);
+  await reply(sample.tick, { policy: { level: 1, reason: "client", deliveryMs: 49 } });
+  const quality = page.getByLabel("Stream quality");
+  await quality.selectOption("sharp");
+  await button(page, "Display statistics").click();
+  const panel = page.getByRole("region", { name: "Display statistics" });
+  await expect(panel).toContainText("解碼負載");
+  await expect(panel.locator("dt", { hasText: "Gateway dispatch" }).locator("+ dd")).toHaveText("7 ms");
+  await page.reload();
+  await expect.poll(async () => (await sent(page))[0]?.quality).toBe("sharp");
+  await page.evaluate(() => window.ws.receive(JSON.stringify({ stream: "sharp", metrics: true, delta: true })));
+  await status(page, 1, 0);
+  await page.evaluate(async () => {
+    window.jpeg = await new Promise(resolve => document.createElement("canvas").toBlob(resolve, "image/jpeg"));
+  });
+  await picture(page); await ready(page);
+  await expect(quality).toHaveValue("sharp");
+  await button(page, "Display statistics").click();
+  await button(page, "Reset display settings").click();
+  await expect(quality).toHaveValue("auto");
+  await page.reload();
+  await expect.poll(async () => (await sent(page))[0]?.quality).toBe("auto");
+  await page.context().close();
+  console.log("PASS viewer: hover credits, priority click, sampled ACK, quality persistence and reset.");
 }
 
 async function checkInput(page) {
@@ -127,6 +179,44 @@ async function checkInput(page) {
   console.log("PASS viewer: delayed popup, IME, rapid resize, obsolete decode, acknowledgments and interrupted press.");
 }
 
+async function checkDecisionNotices(page) {
+  await setup(page, "/offline-view");
+  const canvas = page.locator("canvas");
+  const before = await canvas.boundingBox();
+  const receive = decision => page.evaluate(decision =>
+    window.ws.receive(JSON.stringify({ decision })), decision);
+  await receive("queued");
+  await expect(page.getByRole("status")).toContainText("Decisions queued");
+  await receive("sending");
+  await expect(page.getByRole("status")).toContainText("Sending decisions");
+  await receive("confirmed");
+  await expect(page.getByRole("status")).toContainText("confirmed your decisions");
+  await receive("stopped");
+  await expect(page.getByRole("alert")).toContainText("Not sent");
+  await receive("unknown");
+  await expect(page.getByRole("alert")).toContainText("Check Artemis History");
+  await receive("unrecognized");
+  expect(await canvas.boundingBox()).toEqual(before);
+  await ready(page);
+  await button(page, "Dismiss submission notice").click();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await receive("queued");
+  await status(page, 2, 0, true);
+  await receive("clear");
+  await picture(page);
+  await expect(page.getByText("Decisions queued", { exact: false })).toHaveCount(0);
+  await receive("sending");
+  await receive("confirmed");
+  await expect(page.getByRole("status")).toContainText("confirmed your decisions");
+  await page.evaluate(() => window.ws.onclose({ reason: "Shared access changed." }));
+  await expect(page.getByRole("alert")).toContainText("Shared access changed. Check Artemis History");
+  await expect(page.getByText("Decisions queued", { exact: false })).toHaveCount(0);
+  await expect(button(page, "Reconnect")).toBeVisible();
+  expect(await actions(page)).toEqual([]);
+  await page.context().close();
+  console.log("PASS viewer: private decision status, unchanged viewport, dismissal and disconnect without replay.");
+}
+
 async function checkPreview(page) {
   await setup(page, "/admin");
   expect((await sent(page))[0].sharingVersion).toBe(3);
@@ -157,5 +247,7 @@ async function checkPreview(page) {
 
 export async function checkViewer(newPage) {
   await checkInput(await newPage());
+  await checkPacing(await newPage());
+  await checkDecisionNotices(await newPage());
   await checkPreview(await newPage());
 }

@@ -17,6 +17,7 @@ internal sealed class BrowserLogin : IAsyncDisposable
     private IPage? _template;
     public volatile bool Closed;
     public string Host { get; }
+    internal ArtemisDecisionQueue? Decisions { get; }
     public BrowserSettings Settings { get; private set; } = new();
 
     public BrowserLogin(IBrowserContext context, Site shortcut, Hosting hosting)
@@ -24,7 +25,9 @@ internal sealed class BrowserLogin : IAsyncDisposable
         _context = context;
         _shortcut = shortcut;
         _hosting = hosting;
-        Host = new Uri(shortcut.Url).IdnHost;
+        var origin = new Uri(shortcut.Url);
+        Host = origin.IdnHost;
+        if (ArtemisSite.Matches(origin)) Decisions = new();
         Configure(shortcut.Settings);
     }
 

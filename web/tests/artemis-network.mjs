@@ -5,7 +5,7 @@ import { expect } from "@playwright/test";
 async function shape(page, mbps, rtt) {
   const stats = { bytes: 0, frames: 0, worstQueueMs: 0, mode: "", painted: 0, maxOutstanding: 0 };
   const timers = new Set();
-  let paused = false, disconnect;
+  let paused = false, disconnect, pauseNext;
   const delay = (fn, ms) => {
     const id = setTimeout(() => { timers.delete(id); if (!paused) fn(); }, ms);
     timers.add(id);
@@ -20,7 +20,12 @@ async function shape(page, mbps, rtt) {
     let free = 0, sent = 0, acknowledged = 0;
     socket.onMessage(data => {
       const input = JSON.parse(data);
-      if (input.type === "painted") stats.painted++;
+      if (input.type === "painted") {
+        stats.painted++;
+        if (input.view && input.frame >= pauseNext?.fullFrame && pauseNext.drawnMs === undefined)
+          pauseNext.drawnMs = Math.round(performance.now() - pauseNext.resumed);
+      }
+      if (pauseNext?.hold(data, input)) return;
       delay(() => {
         if (input.type === "painted") acknowledged = input.frame;
         server.send(data);
@@ -29,6 +34,7 @@ async function shape(page, mbps, rtt) {
     server.onMessage(data => {
       const bytes = typeof data === "string" ? Buffer.byteLength(data) : data.length;
       if (typeof data === "string" && data.startsWith("{")) stats.mode = JSON.parse(data).stream ?? stats.mode;
+      pauseNext?.observe(stats.mode, Buffer.isBuffer(data));
       if (Buffer.isBuffer(data)) {
         stats.frames++;
         stats.maxOutstanding = Math.max(stats.maxOutstanding, ++sent - acknowledged);
@@ -41,8 +47,35 @@ async function shape(page, mbps, rtt) {
     });
     socket.onClose(() => { reset(); server.close(); });
     server.onClose(() => { reset(); socket.close(); });
+    // Simulate one suspended client, not a sustained slow connection.
+    // Hold *all* outbound messages from the next ACK and flush in order.
+    pauseNext = {
+      queue: [], armed: false, count: 0, saver: false,
+      hold(data, { type, frame }) {
+        if (!this.armed || (!this.queue.length && type !== "painted")) return false;
+        if (type === "painted") { this.count++; this.ack = frame; }
+        if (!this.queue.length) delay(() => {
+          this.armed = false;
+          this.resumed = performance.now();
+          acknowledged = this.ack;
+          for (const item of this.queue.splice(0)) server.send(item);
+        }, 750 + rtt / 2);
+        this.queue.push(data);
+        return true;
+      },
+      observe(mode, binary) {
+        if (!this.resumed) return;
+        if (mode === "saver") this.saver = true;
+        if (binary && this.firstMs === undefined) this.firstMs = Math.round(performance.now() - this.resumed);
+        if (binary && mode === "sharp" && !this.fullFrame) {
+          this.fullFrame = sent + 1;
+          this.fullMs = Math.round(performance.now() - this.resumed);
+        }
+      }
+    };
   });
-  return { stats, limit: speed => { mbps = speed; }, disconnect: () => disconnect(),
+  return { stats, stall: () => { pauseNext.armed = true; return pauseNext; },
+    limit: speed => { mbps = speed; }, disconnect: () => disconnect(),
     stop: () => { paused = true; reset(); } };
 }
 
@@ -121,7 +154,7 @@ export async function artemisNetwork(desktop, mobile, root, info) {
   for (const [mbps, rtt] of [[100, 10], [8, 80], [2, 180], [0.75, 320]]) {
     const page = await desktop.newPage();
     await page.setViewportSize({ width: 1440, height: 900 });
-    const { stats, stop, disconnect, limit } = await shape(page, mbps, rtt);
+    const { stats, stop, disconnect, limit, stall } = await shape(page, mbps, rtt);
     try {
       const entered = performance.now();
       await open(page);
@@ -150,6 +183,17 @@ export async function artemisNetwork(desktop, mobile, root, info) {
       expect(stats.maxOutstanding).toBeLessThanOrEqual(2);
       if (mbps <= 2) await expect.poll(() => stats.mode).toBe("saver");
       if (mbps === 100) {
+        if (extended) {
+          await expect.poll(() => stats.mode).toBe("sharp");
+          const pause = stall();
+          await expect.poll(() => pause.drawnMs, { timeout: 8000 }).toBeDefined();
+          console.log("One 750 ms pause", { held: pause.count, saver: pause.saver,
+            nextFrameMs: pause.firstMs, fullFrameMs: pause.fullMs, fullDrawnMs: pause.drawnMs });
+          expect(pause.count).toBeGreaterThan(0);
+          expect(pause.count).toBeLessThanOrEqual(2);
+          expect(pause.saver).toBe(false);
+          expect(stats.maxOutstanding).toBeLessThanOrEqual(2);
+        }
         const bundle = await page.evaluate(() => performance.getEntriesByType("resource")
           .filter(r => r.name.includes("/.locatedesk/app.")).map(r => [r.encodedBodySize, r.decodedBodySize]));
         expect(bundle.length).toBe(2);

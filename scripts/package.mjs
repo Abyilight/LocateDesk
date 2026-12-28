@@ -46,7 +46,7 @@ for (const path of ["docs/media/quickstart-en.png", "docs/media/quickstart-zh-CN
   files.push(path);
 }
 for (const path of ["desk.svg", "index.html", "symbol.svg", "events.js", "assets/app.js", "assets/app.css",
-  "assets/app.js.LEGAL.txt", "assets/viewer.js", "assets/viewer.js.LEGAL.txt"])
+  "assets/app.js.LEGAL.txt", "assets/viewer.js", "assets/viewer.js.LEGAL.txt", "assets/display-worker.js"])
   for (const ext of ["", ".br", ".gz"]) files.push("wwwroot/" + path + ext);
 
 for (const name of files) {

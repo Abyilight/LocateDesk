@@ -6,7 +6,7 @@
   "scripts": {
     "test": "playwright test",
     "test:offline": "node offline/run.mjs",
-    "build": "tsc --noEmit && esbuild app=src/main.tsx viewer=src/viewer.tsx --bundle --format=esm --minify --target=es2022 --outdir=../Gateway/wwwroot/assets --legal-comments=external",
+    "build": "tsc --noEmit && esbuild app=src/main.tsx viewer=src/viewer.tsx display-worker=src/display-worker.ts --bundle --format=esm --minify --target=es2022 --outdir=../Gateway/wwwroot/assets --legal-comments=external",
     "check": "tsc --noEmit"
   },
   "devDependencies": {

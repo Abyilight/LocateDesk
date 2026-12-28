@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream, existsSync, readdirSync, readFileSync } from "node:fs";
@@ -11,23 +11,45 @@ async function hash(stream) {
   return digest.digest("hex");
 }
 
+const zip = "release/LocateDesk-win-x64.zip";
 const expected = new Map();
-async function packagedHash(file) {
-  if (expected.has(file)) return expected.get(file);
-  const tar = spawn("tar.exe", ["-xOf", "release/LocateDesk-win-x64.zip", file], { windowsHide: true });
+async function packagedHash(...files) {
+  const key = files.join(" ");
+  if (expected.has(key)) return expected.get(key);
+  const tar = spawn("tar.exe", ["-xOf", zip, ...files], { windowsHide: true });
   const [[code], digest] = await Promise.all([once(tar, "close"), hash(tar.stdout)]);
-  if (code !== 0) throw new Error("Cannot read ZIP member: " + file);
-  expected.set(file, digest);
+  if (code !== 0) throw new Error("Cannot read ZIP members: " + key);
+  expected.set(key, digest);
   return digest;
 }
 
+// tar -xO streams matching members in archive order. Use the same order
+// locally, so all viewer encodings and driver modules take one extraction,
+// not a separate process per file. Never resolve arbitrary paths from a ZIP.
+const resources = execFileSync("tar.exe", ["-tf", zip], { encoding: "utf8", windowsHide: true })
+  .split(/\r?\n/).filter(file => !file.endsWith("/") &&
+    (file.startsWith("wwwroot/") || file.startsWith(".playwright/package/")));
+if (resources.some(file => !/^[\w./-]+$/.test(file) || file.split("/").includes("..")))
+  throw new Error("Invalid resource path in release ZIP.");
+for (const path of ["index.html", "desk.svg", "symbol.svg", "events.js", "assets/app.js",
+  "assets/app.css", "assets/viewer.js", "assets/display-worker.js"])
+  for (const ext of ["", ".br", ".gz"])
+    if (!resources.includes("wwwroot/" + path + ext)) throw new Error("Missing ZIP asset: " + path + ext);
+for (const path of ["package.json", "cli.js"])
+  if (!resources.includes(".playwright/package/" + path)) throw new Error("Missing ZIP driver file: " + path);
+
 async function matches(folder) {
-  for (const file of ["LocateDesk.exe", "LocateDesk.staticwebassets.endpoints.json", "wwwroot/events.js",
-    "wwwroot/assets/app.js", "wwwroot/assets/app.css", "wwwroot/assets/viewer.js", ".playwright/package/package.json"]) {
-    const installed = "release/" + folder + "/" + file;
+  const root = "release/" + folder + "/";
+  for (const file of ["LocateDesk.exe", "LocateDesk.staticwebassets.endpoints.json", ".playwright/node/win32_x64/node.exe"]) {
+    const installed = root + file;
     if (!existsSync(installed) || await hash(createReadStream(installed)) !== await packagedHash(file)) return false;
   }
-  return true;
+  const digest = createHash("sha256");
+  for (const file of resources) {
+    if (!existsSync(root + file)) return false;
+    digest.update(readFileSync(root + file));
+  }
+  return digest.digest("hex") === await packagedHash("wwwroot", ".playwright/package");
 }
 
 // The build must verify the canonical folder. Only the source launcher can

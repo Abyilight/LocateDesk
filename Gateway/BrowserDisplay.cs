@@ -10,7 +10,9 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
     int previousView = 0) : IAsyncDisposable
 {
     internal sealed record Notice(string Domain);
-    internal sealed record Picture(int View, int Layout, string Host, bool Popup, byte[] Data, Notice? Blocked, BrowserFrames.Profile Profile);
+    internal sealed record DecisionNotice(string State);
+    internal sealed record Picture(int View, int Layout, string Host, bool Popup, byte[] Data, Notice? Blocked,
+        BrowserFrames.Profile Profile, DecisionNotice? Decision);
     private enum RefreshReason { Start, Idle, Blocked, Return }
     private BrowserFrames.Profile Profile => flow?.Capture ?? BrowserFrames.Sharp;
     private readonly Lock _gate = new();
@@ -21,6 +23,8 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
     private int _view = previousView, _layout = initialLayout, _revision;
     private string? _host;
     private Notice? _blocked;
+    private CancellationTokenSource? _decisions;
+    private DecisionNotice? _mainDecision, _popupDecision;
     private Picture? _latest;
     private bool _done, _paused, _resuming;
     // Drop stale frames rather than slowing down other devices on a busy LAN.
@@ -41,13 +45,18 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
                 _frames.Writer.TryWrite(frame);
     }
 
-    public async Task Start(string address, int width, int height, CancellationToken stop)
+    public async Task Start(string address, int width, int height, CancellationToken stop, bool shared = false)
     {
         _size = (width, height);
         login.Blocked += NavigationBlocked;
         main.Popup += OpenPopup;
         main.Close += End;
         main.Crash += End;
+        if (shared && login.Decisions is { } decisions)
+        {
+            _decisions = CancellationTokenSource.CreateLinkedTokenSource(stop);
+            await decisions.Attach(main, state => DecisionChanged(main, state), _decisions.Token);
+        }
         await main.SetViewportSizeAsync(width, height);
         var navigation = Stopwatch.GetTimestamp();
         await main.GotoAsync(address, new() { WaitUntil = WaitUntilState.Commit }).WaitAsync(stop);
@@ -59,6 +68,26 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
     }
 
     private void End(object? sender, IPage page) => Complete();
+
+    // Keep the WebSocket single-writer, including while the site's busy
+    // indicator is completely still. Never send choices or IDs to a viewer.
+    private void DecisionChanged(IPage page, string state)
+    {
+        lock (_gate)
+        {
+            if (_done || page != main && page != _popup) return;
+            // The opener can finish a submission while a different request
+            // is queued in the popup. Never paint its result on that popup.
+            var notice = new DecisionNotice(state);
+            if (page == main) _mainDecision = notice;
+            else _popupDecision = notice;
+            if (_latest is { } picture && picture.Host == login.Host && Target(picture.View) == page)
+            {
+                _latest = picture with { Decision = notice };
+                Repeat(picture.View);
+            }
+        }
+    }
 
     private void NavigationBlocked(IPage page, string domain)
     {
@@ -74,7 +103,9 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
     {
         lock (_gate)
         {
+            if (_done) return;
             _done = true;
+            _decisions?.Cancel();
             flow?.End();
             _frames.Writer.TryComplete();
         }
@@ -188,12 +219,14 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
             profile != Profile || login.VisibleHost(page) is not { } host) return;
         _revision++;
         if (_host != host) { _host = host; _view++; }
+        var decision = host != login.Host ? null : page == main ? _mainDecision : _popupDecision;
         // Compositor ticks and screenshots can contain identical JPEGs.
         // Never drop a host change, notice, or the first picture on resume.
         if (flow != null && _latest is { } last && last.View == _view &&
-            ReferenceEquals(_blocked, last.Blocked) && pixels.AsSpan().SequenceEqual(last.Data)) return;
-        var next = new Picture(_view, _layout, host, page != main, pixels, _blocked, profile);
-        if (flow != null) _latest = next;
+            ReferenceEquals(_blocked, last.Blocked) && ReferenceEquals(decision, last.Decision) &&
+            pixels.AsSpan().SequenceEqual(last.Data)) return;
+        var next = new Picture(_view, _layout, host, page != main, pixels, _blocked, profile, decision);
+        if (flow != null || _decisions != null) _latest = next;
         _frames.Writer.TryWrite(next);
         // Overwrite any pre-pause frame before releasing the sender.
         if (_resuming) { _resuming = false; flow!.Hide(false); }
@@ -248,6 +281,7 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
         {
             if (_done || _popup != null || popup.IsClosed) { _ = BrowserLogin.CloseTab(popup); return; }
             _popup = popup;
+            if (_mainDecision?.State == "confirmed") _mainDecision = null;
             _host = null;
             popup.Popup += RejectPopup;
             popup.FileChooser += (_, _) => { };
@@ -266,11 +300,13 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
                 await popup.WaitForURLAsync(url => url != "about:blank", new() { WaitUntil = WaitUntilState.Commit, Timeout = 15000 });
             if (login.VisibleHost(popup) != null)
             {
+                if (_decisions is { IsCancellationRequested: false } active && login.Decisions is { } decisions)
+                    await decisions.Attach(popup, state => DecisionChanged(popup, state), active.Token);
                 await Capture(popup).WaitAsync(TimeSpan.FromSeconds(10));
                 return;
             }
         }
-        catch (Exception e) when (e is PlaywrightException or TimeoutException) { }
+        catch (Exception e) when (e is PlaywrightException or TimeoutException or ObjectDisposedException) { }
         await BrowserLogin.CloseTab(popup);
     }
 
@@ -280,6 +316,7 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
         {
             if (_done || _popup != page) return;
             _popup = null;
+            _popupDecision = null;
             _capturedPopup = null;
             _host = null;
         }
@@ -344,6 +381,7 @@ internal sealed class BrowserDisplay(BrowserLogin login, IPage main, BrowserFram
     public async ValueTask DisposeAsync()
     {
         Complete();
+        _decisions?.Dispose();
         login.Blocked -= NavigationBlocked;
         main.Popup -= OpenPopup;
         main.Close -= End;

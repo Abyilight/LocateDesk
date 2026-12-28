@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0" || exit /b 1
 title LocateDesk Server
 if not exist ".\LocateDesk.exe" goto missing
-if not exist ".\wwwroot\assets\app.js" goto missing
+for %%F in (app.js app.css viewer.js display-worker.js) do if not exist ".\wwwroot\assets\%%F" goto missing
 
 echo LocateDesk Server - trusted LAN only
 echo Keep this window open. Press Ctrl+C to stop.
@@ -14,7 +14,7 @@ if not defined OpenPortal set "OpenPortal=true"
 set "lanPort=5180"
 if not "%~1"=="" set "lanPort=%~1"
 ".\LocateDesk.exe" "%lanPort%"
-if not errorlevel 1 exit /b 0
+if "%ERRORLEVEL%"=="0" exit /b 0
 echo.
 echo Check for another running copy, a busy port, or a missing private IPv4 gateway.
 echo For a saved LAN or HTTPS configuration, use Start.cmd instead.

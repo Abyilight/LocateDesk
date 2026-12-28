@@ -359,6 +359,11 @@ test("private setup, same sign-in across devices, isolated tabs, replacement and
     await dialog.getByRole("button", { name: "Check sign-in" }).click();
     await check(admin, "signed out");
     await admin.setViewportSize({ width: 375, height: 812 });
+    // The previous desktop picture can still be active when setViewportSize
+    // returns. Wait for the phone-sized capture before clicking the toolbar:
+    // the resize retires the old target and briefly disables its controls.
+    await expect.poll(() => canvas(admin).evaluate(c => c.width)).toBeLessThanOrEqual(375);
+    await check(admin, "signed out");
     await admin.getByRole("button", { name: "Site options" }).click();
     const options = admin.getByRole("dialog", { name: "Site options" });
     const start = options.getByLabel(/Device start page/);

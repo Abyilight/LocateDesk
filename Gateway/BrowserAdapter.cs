@@ -13,7 +13,8 @@ internal sealed class BrowserAdapter(DeskState state, BrowserHost host, IWebHost
     public string Kind => KindName;
     private readonly Dictionary<string, int> _tabs = new();
     private readonly DisplayBudget _budget = new();
-    private readonly string _version = Portal.AssetVersion(environment.WebRootPath, "assets/viewer.js", "assets/app.css", "symbol.svg");
+    private readonly string _version = Portal.AssetVersion(environment.WebRootPath, "assets/viewer.js",
+        "assets/display-worker.js", "assets/app.css", "symbol.svg");
 
     public Task Preview(HttpContext c, string id, string? admin, bool local, CancellationToken stop)
     {
@@ -45,6 +46,7 @@ internal sealed class BrowserAdapter(DeskState state, BrowserHost host, IWebHost
             var asset = c.Request.Path.Value switch
             {
                 "/.locatedesk/app.js" => ("assets/viewer.js", "text/javascript"),
+                "/.locatedesk/display-worker.js" => ("assets/display-worker.js", "text/javascript"),
                 "/.locatedesk/app.css" => ("assets/app.css", "text/css"),
                 "/.locatedesk/symbol.svg" => ("symbol.svg", "image/svg+xml"),
                 _ => default

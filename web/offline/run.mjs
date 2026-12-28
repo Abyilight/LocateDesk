@@ -11,7 +11,8 @@ const html = readFileSync(root + "index.html", "utf8");
 const viewer = html.replace("app.js", "viewer.js").replace('id="root"',
   'id="root" data-host="app.invalid" data-name="Offline" data-portal="/"');
 const { outputFiles } = await build({
-  entryPoints: { app: "src/main.tsx", viewer: "src/viewer.tsx" },
+  entryPoints: { app: "src/main.tsx", viewer: "src/viewer.tsx",
+    "display-worker": "src/display-worker.ts", decoder: "src/display-decoder.ts" },
   bundle: true, write: false, format: "esm", outdir: "assets", minify: true, target: "es2022"
 });
 const assets = new Map(outputFiles.map(file => ["/assets/" + basename(file.path), file.contents]));
@@ -46,7 +47,11 @@ async function newPage(context) {
 try {
   const target = process.argv[2];
   if (target && !["viewer", "portal"].includes(target)) throw new Error("Expected viewer or portal");
-  if (!target || target === "viewer") await (await import("./viewer.mjs")).checkViewer(newPage);
+  if (!target || target === "viewer") {
+    await (await import("./viewer.mjs")).checkViewer(newPage);
+    await (await import("./decoder.mjs")).checkDecoder(newPage);
+    await (await import("./metrics.mjs")).checkMetrics(newPage);
+  }
   if (!target || target === "portal") await (await import("./portal.mjs")).checkPortal(newPage);
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

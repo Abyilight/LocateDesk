@@ -15,12 +15,18 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
     private sealed record Input(string Type, int X = 0, int Y = 0, int Width = 0, int Height = 0,
         int Dx = 0, int Dy = 0, string? Value = null, int View = 0, BrowserSettings? Settings = null,
         bool Adaptive = false, bool Constrained = false, long Frame = 0, int? Layout = null, long? SharingVersion = null,
-        bool Delta = false, int Port = 0);
+        bool Delta = false, int Port = 0, bool Metrics = false, int Tick = 0, int ClientMs = 0,
+        int BusyMs = 0, int RestoreMs = 0, int InitialLevel = 0, string? Quality = null, bool Focused = true);
     private BrowserFrames? _flow;
     private FrameDelta? _delta;
     private volatile VideoSession? _video;
     private bool _videoRequested;
     private volatile bool _full;
+    private bool _metrics, _auto;
+    private int _slowPatches;
+    private long _wholeUntil;
+    private readonly SemaphoreSlim _writer = new(1, 1);
+    private Task _receipt = Task.CompletedTask;
     private long _lastOffer;
     private int _resetDelta;
     private readonly long _started = Stopwatch.GetTimestamp();
@@ -66,11 +72,16 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
         Size(open);
         if (open.Adaptive)
         {
-            _flow = new(budget);
+            _flow = new(budget, device: device);
             if (open.Delta) _delta = new();
             // First round trip, before the first potentially large image.
             var ms = Stopwatch.GetElapsedTime(opened).TotalMilliseconds;
-            _flow.Select("auto", open.Constrained, ms);
+            _metrics = open.Metrics && !setup;
+            var mode = _metrics && open.Quality is "sharp" or "ultra" or "classic" or "saver" ? open.Quality : "auto";
+            _full = mode == "classic";
+            _auto = mode == "auto" && !open.Constrained;
+            _flow.Select(mode, open.Constrained, ms, _metrics ? open.InitialLevel : 0);
+            if (_metrics) _flow.Focus(open.Focused);
         }
         if (setup)
         {
@@ -112,15 +123,17 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
         _flow?.Begin();
         await using var display = new BrowserDisplay(login, tab, _flow, _layout, _lastView);
         var prepared = Stopwatch.GetTimestamp();
-        await display.Start(start, _width, _height, stop);
+        await display.Start(start, _width, _height, stop, shared: !setup);
         using var live = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var send = Send(display.Frames, prepared, display.NavigationMs, live.Token);
         var input = Listen(login, display, tab, setup, live.Token);
         var finished = await Task.WhenAny(send, input);
-        if (finished == input)
+        // A close frame or failed writer must withdraw queued decisions before
+        // a slow write (including an optional metrics receipt) can delay teardown.
+        display.Complete();
+        if (setup && finished == input)
         {
             // Drain the sender before sending the share acknowledgement.
-            display.Complete();
             await send;
             var result = await input;
             if (result != Result.Closed) await display.StopCapture();
@@ -128,14 +141,41 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
         }
         await live.CancelAsync();
         try { await input; } catch (Exception e) when (e is OperationCanceledException or WebSocketException) { }
-        await send;
+        finally
+        {
+            // The input loop has stopped creating receipts. Both writers now
+            // observe the canceled connection, even if one was waiting its turn.
+            try { await Task.WhenAll(send, _receipt); }
+            catch (OperationCanceledException) when (live.IsCancellationRequested) { }
+        }
         return Result.Closed;
+    }
+
+    // One WebSocket write at a time. Receipts can travel even on an entirely
+    // still page; they never consume picture slots or unblock an unpainted view.
+    private async ValueTask Write(byte[] bytes, WebSocketMessageType type, CancellationToken stop)
+    {
+        await _writer.WaitAsync(stop);
+        try { await socket.SendAsync(bytes.AsMemory(), type, true, stop); }
+        finally { _writer.Release(); }
+    }
+
+    private void Receipt(int tick, int dispatchMs, CancellationToken stop)
+    {
+        // A slow writer must never queue unbounded replies or hold up input.
+        // Samples are optional and expire locally. No input data is echoed.
+        if (!_metrics || tick <= 0 || !_receipt.IsCompletedSuccessfully) return;
+        var data = dispatchMs < 0
+            ? JsonSerializer.SerializeToUtf8Bytes(new { receipt = tick, policy = _flow!.Stats }, JsonSerializerOptions.Web)
+            : JsonSerializer.SerializeToUtf8Bytes(new { receipt = tick, dispatchMs });
+        _receipt = Write(data, WebSocketMessageType.Text, stop).AsTask();
     }
 
     private async Task Send(ChannelReader<BrowserDisplay.Picture> frames, long prepared, int navigationMs, CancellationToken stop)
     {
         BrowserDisplay.Notice? notified = null;
-        bool? saver = null;
+        BrowserDisplay.DecisionNotice? decision = null;
+        int? level = null;
         var sinceFull = 0;
         long nextTick = 0;
         BrowserFrames.Profile? profile = null;
@@ -148,21 +188,23 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
             if (!frames.TryRead(out var frame)) continue;
             // A quality change may have arrived while waiting for capacity.
             // Never fill the new slow window with a queued full-size picture.
+            var policy = _flow?.Stats ?? default;
             if (_flow != null && frame.Profile != _flow.Capture) continue;
             timeout.CancelAfter(TimeSpan.FromSeconds(15));
             var reduced = frame.Profile.Reduced;
-            if (_flow != null && saver != reduced)
+            if (_flow != null && level != policy.Level)
             {
-                var first = saver == null;
-                saver = reduced;
+                var first = level == null;
+                level = policy.Level;
                 var capabilities = JsonSerializer.SerializeToUtf8Bytes(new
                 {
                     stream = reduced ? "saver" : "sharp", delta = _delta != null,
+                    metrics = _metrics, policy,
                     video = device != null && peer != null && pool?.Enabled == true,
                     startup = first ? new { prepare = (int)Stopwatch.GetElapsedTime(_started, prepared).TotalMilliseconds,
                         navigation = navigationMs, capture = (int)Stopwatch.GetElapsedTime(prepared).TotalMilliseconds - navigationMs } : null
-                });
-                await socket.SendAsync(capabilities.AsMemory(), WebSocketMessageType.Text, true, timeout.Token);
+                }, JsonSerializerOptions.Web);
+                await Write(capabilities, WebSocketMessageType.Text, timeout.Token);
             }
             if (frame.View != _lastView)
             {
@@ -171,13 +213,19 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
                 _lastView = frame.View;
                 var status = JsonSerializer.SerializeToUtf8Bytes(new
                     { host = frame.Host, popup = frame.Popup, view = frame.View, layout = frame.Layout });
-                await socket.SendAsync(status.AsMemory(), WebSocketMessageType.Text, true, timeout.Token);
+                await Write(status, WebSocketMessageType.Text, timeout.Token);
             }
             if (frame.Blocked is { } notice && !ReferenceEquals(notified, notice))
             {
                 notified = notice;
                 var warning = JsonSerializer.SerializeToUtf8Bytes(new { blocked = notice.Domain });
-                await socket.SendAsync(warning.AsMemory(), WebSocketMessageType.Text, true, timeout.Token);
+                await Write(warning, WebSocketMessageType.Text, timeout.Token);
+            }
+            if (!ReferenceEquals(frame.Decision, decision))
+            {
+                decision = frame.Decision;
+                var update = JsonSerializer.SerializeToUtf8Bytes(new { decision = decision?.State ?? "clear" });
+                await Write(update, WebSocketMessageType.Text, timeout.Token);
             }
             // One writer owns all control messages, key frames and patches.
             // Video is never used for an unpainted or replacement view.
@@ -199,7 +247,7 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
                         {
                             rtc = video.Id, answer, live = sent, failed = video.Failed, encoder = video.Encoder
                         });
-                        await socket.SendAsync(signal.AsMemory(), WebSocketMessageType.Text, true, timeout.Token);
+                        await Write(signal, WebSocketMessageType.Text, timeout.Token);
                         nextTick = sent ? Environment.TickCount64 + 300 : 0;
                         if (video.Failed && Interlocked.CompareExchange(ref _video, null, video) == video) video.Dispose();
                     }
@@ -220,9 +268,11 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
                 profile = frame.Profile;
                 _delta?.Reset();
             }
-            var payload = _full ? frame.Data : _delta?.Encode(frame.Data) ?? frame.Data;
+            var whole = _full || Environment.TickCount64 < Volatile.Read(ref _wholeUntil);
+            if (whole) _delta?.Reset();
+            var payload = whole ? frame.Data : _delta?.Encode(frame.Data) ?? frame.Data;
             _flow?.Sent(payload.Length);
-            await socket.SendAsync(payload.AsMemory(), WebSocketMessageType.Binary, true, timeout.Token);
+            await Write(payload, WebSocketMessageType.Binary, timeout.Token);
             timeout.CancelAfter(Timeout.InfiniteTimeSpan);
             if (_flow == null) await Task.Delay(50, stop);
         }
@@ -233,6 +283,16 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
         while (await Read(stop) is { } input)
         {
             stop.ThrowIfCancellationRequested();
+            if (_metrics && input.Type == "probe")
+            {
+                Receipt(input.Tick, -1, stop);
+                continue;
+            }
+            if (_metrics && input.Type == "focus")
+            {
+                _flow!.Focus(input.Focused);
+                continue;
+            }
             if (_flow != null && input.Type is "painted" or "quality" or "visibility")
             {
                 if (input.Type != "painted")
@@ -240,13 +300,37 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
                     var hadVideo = _video != null;
                     StopVideo();
                     _videoRequested = input.Type == "quality" && input.Value == "video";
-                    if (input.Type == "quality") _full = input.Value == "classic";
+                    if (input.Type == "quality")
+                    {
+                        _full = input.Value == "classic";
+                        _auto = input.Value == "auto" && !input.Constrained;
+                        _slowPatches = 0;
+                        Volatile.Write(ref _wholeUntil, 0);
+                    }
                     Interlocked.Exchange(ref _resetDelta, 1);
                     if (hadVideo) display.Repeat(input.View);
                 }
                 if (input.Type == "visibility") await display.UpdateCapture(input.Value == "hidden");
-                else if (input.Type == "painted" ? _flow.Painted(input.Frame, input.View) : _flow.Select(input.Value, input.Constrained))
-                    await display.UpdateCapture();
+                else
+                {
+                    var changed = input.Type == "painted"
+                        ? _flow.Painted(input.Frame, input.View, input.ClientMs, input.BusyMs)
+                        : _flow.Select(input.Value, input.Constrained);
+                    if (_metrics && _auto && input.Type == "painted" && input.View > 0)
+                    {
+                        // Repeatedly expensive reconstruction on a fast connection:
+                        // try whole JPEGs temporarily. Bail out if delivery slows.
+                        var delivery = _flow.Stats.DeliveryMs;
+                        if (delivery >= 65) Volatile.Write(ref _wholeUntil, 0);
+                        _slowPatches = delivery < 50 && input.RestoreMs >= 6 ? _slowPatches + 1 : 0;
+                        if (_slowPatches >= 4)
+                        {
+                            _slowPatches = 0;
+                            Volatile.Write(ref _wholeUntil, Environment.TickCount64 + 15000);
+                        }
+                    }
+                    if (changed) await display.UpdateCapture();
+                }
                 continue;
             }
             if (input.Type == "resize")
@@ -289,8 +373,10 @@ internal sealed class BrowserView(WebSocket socket, DisplayBudget? budget = null
                 }
                 continue;
             }
+            var started = Stopwatch.GetTimestamp();
             try { await Control(tab, input, tab != main); }
             catch (PlaywrightException) when (tab != main && tab.IsClosed) { }
+            Receipt(input.Tick, (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds, stop);
             // Waking a throttled sender before dispatching a click can put
             // the previous picture in the only free slot on a slow link.
             if (input.Type is not ("down" or "cancel"))

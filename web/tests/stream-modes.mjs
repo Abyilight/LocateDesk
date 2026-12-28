@@ -53,6 +53,8 @@ export async function streamModes(desktop, root, revoke, info) {
     const panel = page.getByRole("region", { name: "Display statistics" });
     await expect(panel).toContainText("Navigation to commit");
     await expect(panel).toContainText("Mbps");
+    await expect(panel.locator('dt:has-text("Socket RTT") + dd')).toHaveText(/\d+ ms/);
+    await expect(panel.locator('dt:has-text("Processing") + dd')).toContainText("Worker");
     await page.screenshot({path:info.outputPath("display-statistics.png")});
     await page.getByRole("button", { name: "Close statistics" }).click();
     const before = { ...wire };
